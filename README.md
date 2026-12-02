@@ -28,6 +28,20 @@ If only a single table should be protected, you can use the requirecapability ke
 
     $table->requirecapability = 'local/myplugin:canaccess';
 
+### Access declaration
+Since version 3.3.9 the code that builds a table should state who may load it. The declaration is checked on every request that loads the table from the cache (ajax reload, action buttons, download) and is part of the table cache hash, so tables with the same sql but another audience never share a cache entry:
+
+    $table->declare_public_access();                       // No login needed.
+    $table->declare_access_for_logged_in_users();          // Every logged in user (local/wunderbyte_table:canaccess).
+    $table->declare_access_by_capability('mod/myplugin:viewreport', $context);
+    $table->declare_access_by_callback([myclass::class, 'can_see_table'], ['itemid' => $itemid], $context);
+
+The callback is a public static method `function(wunderbyte_table $table, array $args): bool`, called for the current user on every request; its arguments must be scalars, because they are cached with the table. Setting `requirelogin = false` or an own `requirecapability` directly counts as a declaration too. Tables without any declaration keep working with the default (every logged in user) and show a debugging message to developers.
+
+Tables that do not require login only let visitors who are not logged in execute the actions listed in `$table->publicactions` (by default `rownumberperpage` and `switchtemplates`, which only change how the table is displayed). Add an action there only if it must be available without login.
+
+The helper `local_wunderbyte_table\local\helper\actforuser::get_foruserid($args, $default, $capabilities)` returns the id of another user from the shortcode arguments or the URL only if the current user holds one of the given capabilities (capability names checked in the system context, or capability => context pairs). Always pass them; callers without them are not checked and will stop working in a later version.
+
 Methods that should be called via the actionbutton functionality (webservice execute_action) must include the action_ prefix ie "action_deleterow". While the transmitted methodname is "deleterow", the actual method which will be called via the webservice is action_deleterow. This prevents any other method to be called than a method defined for this purpose.
 
 ## Multiple custom templates
@@ -36,6 +50,8 @@ Wunderbyte Table comes with a responsive table template, but it can and should b
     $yourtable->tabletemplate = 'mod_yourtemplate/yourtable'
 
 where yourtable corresponds to yourtable.mustache in your own project.
+
+The template and the number of rows per page a user picks in the table are personal choices (user preferences), they never change the cached table definition that all users share. Only templates offered in the template switcher can be chosen. If your table arranges its columns differently for each template (subcolumns, card areas), override `apply_template_layout(string $template, int $viewparam)`: it is called on every request with the template of the current user.
 
 With Version 1.2.1 Wunderbyte Table supports multiple templates in one project. The structure has to be like this:
 - A yourfirsttable_container.mustache includes possible search, filter and sort components
