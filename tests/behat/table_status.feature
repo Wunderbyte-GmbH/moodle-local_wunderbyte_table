@@ -59,3 +59,12 @@ Feature: Screen readers hear the result of filtering, sorting and searching a wu
     And I set the field "search-demotable_1" to "nobodyhasthisname"
     And "//div[contains(@class, 'wbt-table-status')][starts-with(normalize-space(.), '0 of 24 records found. Search for')]" "xpath_element" should exist
     And I clean wbtable cache
+
+  @javascript
+  Scenario: WB_Table: the filters are a named region, not an aside landmark (MUSI-965, PDF 67)
+    Given I log in as "admin"
+    When I visit "/local/wunderbyte_table/demo.php"
+    And I follow "Demo table 1"
+    And I wait until the page is ready
+    Then "aside.wunderbyte_table_components[role='region'][aria-label='Filters']" "css_element" should exist
+    And "//*[@role='main']//aside[contains(@class, 'wunderbyte_table_components')][not(@role)]" "xpath_element" should not exist
