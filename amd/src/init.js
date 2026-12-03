@@ -25,10 +25,10 @@ import Notification from 'core/notification';
 import {
     initializeCheckboxes,
     getFilterObjects,
-    initializeSearchInputListener,
-    initializeFilterStatus
+    initializeSearchInputListener
 } from 'local_wunderbyte_table/filter';
 import {initializeFilterKeyboard} from 'local_wunderbyte_table/filterkeyboard';
+import {initializeStatus} from 'local_wunderbyte_table/status';
 import {initializeSearch, getSearchInput} from 'local_wunderbyte_table/search';
 import {initializeSort, getSortSelection} from 'local_wunderbyte_table/sort';
 import {initializeReload, reloadAllTables, expiredReloadAllowed} from 'local_wunderbyte_table/reload';
@@ -1023,7 +1023,7 @@ function initializeComponents(idstring, encodedtable) {
     // The collapsible categories of the hierarchical filter are only wired up here, so they also
     // work after a lazy load (Bootstrap cannot open them on its own, there is no data-target).
     initHandleDropdown(idstring);
-    initializeFilterStatus(selector, idstring);
+    initializeStatus(selector, idstring);
     initializeSearchInputListener(selector, idstring, encodedtable);
     initializeSearch(selector, idstring, encodedtable);
     initializeSort(selector, idstring, encodedtable);

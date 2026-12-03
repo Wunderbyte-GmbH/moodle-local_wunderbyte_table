@@ -19,6 +19,7 @@
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 import {callLoadData} from 'local_wunderbyte_table/init';
+import {announceNextReload} from 'local_wunderbyte_table/status';
 import {getFilterObjects} from 'local_wunderbyte_table/filter';
 import {getSearchInput} from 'local_wunderbyte_table/search';
 
@@ -198,6 +199,8 @@ function callSortAjax(event, idstring, encodedtable) {
     const filterobjects = getFilterObjects(idstring);
     const searchstring = getSearchInput(idstring);
 
+    // The result of this reload is announced to screen readers, see local_wunderbyte_table/status.
+    announceNextReload(idstring);
     callLoadData(idstring,
         encodedtable,
         0, // We set page to 0 because we need to start the container anew.

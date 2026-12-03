@@ -21,6 +21,7 @@
  */
 import Templates from 'core/templates';
 import {callLoadData} from 'local_wunderbyte_table/init';
+import {announceNextReload} from 'local_wunderbyte_table/status';
 
 import {getFilterObjects} from 'local_wunderbyte_table/filter';
 import {getSortSelection} from 'local_wunderbyte_table/sort';
@@ -99,6 +100,8 @@ export function initializeSearch(containerselector, idstring, encodedtable) {
                         const filterobjects = getFilterObjects(idstring);
                         const sort = getSortSelection(idstring);
 
+                        // The result of this reload is announced to screen readers, see local_wunderbyte_table/status.
+                        announceNextReload(idstring);
                         callLoadData(idstring,
                             encodedtable,
                             0, // We set page to 0 because we need to start the container anew.
@@ -143,6 +146,8 @@ export function initializeSearch(containerselector, idstring, encodedtable) {
                     const filterobjects = getFilterObjects(idstring);
                     const sort = getSortSelection(idstring);
 
+                    // The result of this reload is announced to screen readers, see local_wunderbyte_table/status.
+                    announceNextReload(idstring);
                     callLoadData(idstring,
                         encodedtable,
                         0, // We set page to 0 because we need to start the container anew.
