@@ -59,6 +59,8 @@ With Version 1.2.1 Wunderbyte Table supports multiple templates in one project. 
 - This table mustache contains yourfirsttable_row.mustache.
 Only by obeing this structure in your own project, the reloading triggered by filter, search etc. will work.
 
+Sortable column headers of the bundled list template are buttons, so sorting works with the keyboard and screen readers get `aria-sort`. If your own list template renders the header cells itself, include the partial `local_wunderbyte_table/twtable_list_headercell` inside each `th` (it needs the context variables `localized` and `sortable`) to get the same behaviour; without it, the sort arrows are drawn before the label as before. Templates that include `local_wunderbyte_table/component_filter` as a parent template can fill the blocks `wbtfilterlabel` (a visible label above a filter dropdown) and `wbtfilterbuttoncontent` (the content of the dropdown button).
+
 ## Caching
 One new feature is caching. Wunderbyte_table will automatically pass every sql call to the MODE_APPLICATION cache with the key being the hashed request.
 
@@ -85,6 +87,13 @@ You have to make sure to write your js in a way that your can find the necessary
 If you want to enable scrolling within your table, you can set the stickyheader property to true.
 With infinite scroll, your table will automatically reload additional rows once you scrolled to its bottom. To enable infinite scroll, you can define the number of rows that will be loaded - first on init and later with each reload - in the infinitescroll variable. Sticky Header and Infinite Scroll can be combined.
 If you don't use infinite scroll, pagination options will be displayed at the bottom of your table.
+
+The rows-per-page select offers a default list of page sizes. To offer your own list, set the page sizes on the table:
+
+    $table->showrowcountselect = true;
+    $table->rowcountselectoptions = [10, 25, 50, 100];
+
+The number of rows a user picks is a personal choice (user preference) and is limited to 1 to 1000.
 
 ## Action buttons
 You can add a number of action buttons to your table. If you combine them with "$yourtable->addcheckboxes = true", you will be able to select single lines and execute your function with it. The methods will need to be implemented in your child class of wunderbyte table and they will be called via ajax. Example:
