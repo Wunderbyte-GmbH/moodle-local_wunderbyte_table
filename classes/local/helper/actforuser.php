@@ -26,8 +26,9 @@ namespace local_wunderbyte_table\local\helper;
  */
 class actforuser {
     /**
-     * Number of times in this request the id of another user was taken from the URL for a caller
-     * that did not name the capabilities for acting for others. Such callers have to be changed.
+     * Number of times in this request the id of another user was taken from the shortcode arguments
+     * or the URL for a caller that did not name the capabilities for acting for others. Such callers
+     * have to be changed.
      * @var int
      */
     public static int $unverifiedforeignids = 0;
@@ -38,10 +39,12 @@ class actforuser {
      * whose name is defined by the 'urlparamforuserid' argument. Otherwise,
      * it returns $defaultvalue.
      *
-     * The id of another user from the URL comes from the visitor of the page. Callers name the
-     * capabilities that allow acting for others in $capabilities: a list of capability names
-     * (checked in the system context) and/or capability => context pairs. The id is then only
-     * returned when the current user holds one of them; with an empty list it is never returned.
+     * Neither source can be trusted: the id in the URL comes from the visitor of the page, and the
+     * 'foruserid' argument is written by the author of the text, who can be any user who may post
+     * text in which shortcodes are replaced. Callers name the capabilities that allow acting for
+     * others in $capabilities: a list of capability names (checked in the system context) and/or
+     * capability => context pairs. The id of another user is then only returned when the current
+     * user holds one of them; with an empty list it is never returned. The own id needs no capability.
      * Callers that pass null are not checked here and have to do the check themselves; this
      * mode exists for existing callers only and will be removed.
      *
@@ -54,13 +57,17 @@ class actforuser {
         // Step 1: Check if the foruserid argument is set.
         // This step succeeds only when a valid integer is provided via the foruserid argument.
         $userid = self::get_userid_from_foruserid_arg($args);
+        if ($userid !== 0 && !self::may_act_for_userid($userid, $capabilities)) {
+            $userid = 0;
+        }
 
-        // Step 2: If step 1 returns 0, check whether foruserid can be retrieved from the optional params.
+        // Step 2: If step 1 returns 0 (no id or no permission for it), check whether foruserid can be
+        // retrieved from the optional params.
         // This step succeeds when a valid integer is provided via the optional params whose name
         // matches the value passed through the urlparamforuserid argument.
         if ($userid === 0) {
             $userid = self::get_userid_from_urlparamforuserid($args);
-            if ($userid !== 0 && !self::may_use_userid_from_url($userid, $capabilities)) {
+            if ($userid !== 0 && !self::may_act_for_userid($userid, $capabilities)) {
                 $userid = 0;
             }
         }
@@ -74,13 +81,13 @@ class actforuser {
     }
 
     /**
-     * Decides whether a user id that was taken from the URL may be used.
+     * Decides whether a user id that was taken from the shortcode arguments or the URL may be used.
      *
      * @param int $userid
      * @param array|null $capabilities see get_foruserid()
      * @return bool
      */
-    private static function may_use_userid_from_url(int $userid, ?array $capabilities): bool {
+    private static function may_act_for_userid(int $userid, ?array $capabilities): bool {
         global $USER;
 
         // Acting for oneself needs no permission.
@@ -111,8 +118,8 @@ class actforuser {
     }
 
     /**
-     * Tell developers about callers that take the id of another user from the URL without naming
-     * the capabilities for it.
+     * Tell developers about callers that take the id of another user from the shortcode arguments
+     * or the URL without naming the capabilities for it.
      *
      * @return void
      */
@@ -128,7 +135,7 @@ class actforuser {
             return;
         }
         debugging(
-            'actforuser::get_foruserid() returned the id of another user from the URL without a capability check. '
+            'actforuser::get_foruserid() returned the id of another user without a capability check. '
             . 'Pass the capabilities that allow acting for others as third argument.',
             DEBUG_DEVELOPER
         );

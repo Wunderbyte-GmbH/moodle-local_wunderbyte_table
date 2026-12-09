@@ -228,15 +228,70 @@ final class actforuser_access_test extends advanced_testcase {
     }
 
     /**
-     * The id the author of a page writes into the shortcode itself is not taken from the request
-     * and is returned as before.
+     * The argument foruserid is checked like the id in the URL: shortcodes can be written by every
+     * user who may post text, so the id of another user needs one of the capabilities.
      */
-    public function test_user_from_shortcode_argument_is_returned(): void {
-        $this->login(false);
+    public function test_other_user_from_shortcode_argument_needs_a_capability(): void {
+        $args = ['foruserid' => $this->otheruser->id];
+
+        $user = $this->login(false);
+        $this->assertSame(0, actforuser::get_foruserid($args, 0, [self::CAPABILITY]));
+        $this->assertSame((int)$user->id, actforuser::get_foruserid($args, (int)$user->id, [self::CAPABILITY]));
+        $this->assertSame(0, actforuser::get_foruserid($args, 0, [self::OTHERCAPABILITY]));
+        // An empty list of capabilities means that acting for others is not supported at all.
+        $this->assertSame(0, actforuser::get_foruserid($args, 0, []));
+
+        $this->login(true);
+        $this->assertSame((int)$this->otheruser->id, actforuser::get_foruserid($args, 0, [self::CAPABILITY]));
+        $this->assertSame(0, actforuser::get_foruserid($args, 0, [self::OTHERCAPABILITY]));
+        $this->assertSame(0, actforuser::get_foruserid($args, 0, []));
+
+        $this->assertSame(0, actforuser::$unverifiedforeignids);
+    }
+
+    /**
+     * The own id in the argument foruserid needs no capability.
+     */
+    public function test_own_id_from_shortcode_argument_is_always_accepted(): void {
+        $user = $this->login(false);
+        $args = ['foruserid' => $user->id];
+
+        $this->assertSame((int)$user->id, actforuser::get_foruserid($args, 0, [self::CAPABILITY]));
+        $this->assertSame((int)$user->id, actforuser::get_foruserid($args, 0, []));
+        $this->assertSame(0, actforuser::$unverifiedforeignids);
+    }
+
+    /**
+     * When the id in the argument foruserid is rejected, the id in the URL is still looked at
+     * and checked the same way: the own id is accepted, the id of another user is not.
+     */
+    public function test_rejected_shortcode_argument_falls_back_to_the_checked_url(): void {
+        $user = $this->login(false);
+        $args = ['foruserid' => $this->otheruser->id, 'urlparamforuserid' => 'myforuserid'];
+
+        $_GET['myforuserid'] = $user->id;
+        $this->assertSame((int)$user->id, actforuser::get_foruserid($args, 0, [self::CAPABILITY]));
+
+        $thirduser = $this->getDataGenerator()->create_user();
+        $_GET['myforuserid'] = $thirduser->id;
+        $this->assertSame(0, actforuser::get_foruserid($args, 0, [self::CAPABILITY]));
+    }
+
+    /**
+     * A caller that names no capabilities at all still gets the id from the argument foruserid,
+     * as before. It is counted like an id from the URL, so the caller can be found.
+     */
+    public function test_shortcode_argument_without_capabilities_keeps_the_old_behaviour_and_is_counted(): void {
+        $user = $this->login(false);
 
         $this->assertSame(
             (int)$this->otheruser->id,
             actforuser::get_foruserid(['foruserid' => $this->otheruser->id])
         );
+        $this->assertSame(1, actforuser::$unverifiedforeignids);
+
+        // The own id is no acting for somebody else and is not counted.
+        $this->assertSame((int)$user->id, actforuser::get_foruserid(['foruserid' => $user->id]));
+        $this->assertSame(1, actforuser::$unverifiedforeignids);
     }
 }
