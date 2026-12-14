@@ -26,6 +26,7 @@
 
 namespace local_wunderbyte_table\output;
 
+use context_system;
 use local_wunderbyte_table\demo_table;
 use local_wunderbyte_table\filters\types\customfieldfilter;
 use local_wunderbyte_table\filters\types\datepicker;
@@ -83,6 +84,7 @@ class demo implements renderable, templatable {
         // The $uniqueid Should be composed by ASCII alphanumeric characters, underlines and spaces only!
         // It is recommended to avoid of usage of simple single words like "table" to reduce chance of affecting by Moodle`s core CSS
         $table = new demo_table('demotable_1');
+        $table->declare_access_by_capability('local/wunderbyte_table:canedittable', context_system::instance());
 
         // Add template switcher to table.
         $table->add_template_to_switcher('local_wunderbyte_table/twtable_list', get_string('viewlist', 'local_wunderbyte_table'), true);
@@ -440,6 +442,7 @@ class demo implements renderable, templatable {
         // The $uniqueid Should be composed by ASCII alphanumeric characters, underlines and spaces only!
         // It is recommended to avoid of usage of simple single words like "table" to reduce chance of affecting by Moodle`s core CSS
         $table = new demo_table('demotable_2');
+        $table->declare_access_by_capability('local/wunderbyte_table:canedittable', context_system::instance());
 
         $columns = [
             'id' => get_string('id', 'local_wunderbyte_table'),
@@ -556,6 +559,7 @@ class demo implements renderable, templatable {
         // The $uniqueid Should be composed by ASCII alphanumeric characters, underlines and spaces only!
         // It is recommended to avoid of usage of simple single words like "table" to reduce chance of affecting by Moodle`s core CSS
         $table = new demo_table('demotable_3');
+        $table->declare_access_by_capability('local/wunderbyte_table:canedittable', context_system::instance());
 
         $columns = [
             'id' => get_string('id', 'local_wunderbyte_table'),
@@ -675,6 +679,7 @@ class demo implements renderable, templatable {
         // The $uniqueid Should be composed by ASCII alphanumeric characters, underlines and spaces only!
         // It is recommended to avoid of usage of simple single words like "table" to reduce chance of affecting by Moodle`s core CSS
         $table = new demo_table('demotable_4');
+        $table->declare_access_by_capability('local/wunderbyte_table:canedittable', context_system::instance());
 
         $table->define_headers(['id', 'username', 'firstname', 'lastname', 'email', 'action', 'timecreated', 'timemodified']);
         $table->define_columns(['id', 'username', 'firstname', 'lastname', 'email', 'action', 'timecreated', 'timemodified']);

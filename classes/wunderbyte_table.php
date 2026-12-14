@@ -23,7 +23,9 @@
  */
 
 namespace local_wunderbyte_table;
+
 use local_wunderbyte_table\local\customfield\wbt_field_controller_info;
+use local_wunderbyte_table\local\exception\download_query_exception;
 use local_wunderbyte_table\local\performance\performance;
 use local_wunderbyte_table\local\sortables\sortable_info;
 use mod_booking\singleton_service;
@@ -33,11 +35,15 @@ defined('MOODLE_INTERNAL') || die();
 require_once("$CFG->libdir/tablelib.php");
 
 use cache;
+use context;
 use context_system;
+use dml_read_exception;
 use Exception;
 use local_wunderbyte_table\output\lazytable;
 use local_wunderbyte_table\output\table;
 use moodle_exception;
+use required_capability_exception;
+use table_dataformat_export_format;
 use table_sql;
 use moodle_url;
 use stdClass;
@@ -52,6 +58,12 @@ use local_wunderbyte_table\local\settings\tablesettings;
  * Wunderbyte table class is an extension of table_sql.
  */
 class wunderbyte_table extends table_sql {
+    /** @var string The capability every logged in user has. Tables without declaration use it. */
+    public const DEFAULTCAPABILITY = 'local/wunderbyte_table:canaccess';
+
+    /** @var int The highest number of rows per page a user can choose. */
+    public const MAXPAGESIZE = 1000;
+
     /**
      * Provide const for sortorder ASC.
      */
@@ -270,10 +282,50 @@ class wunderbyte_table extends table_sql {
     public $requirelogin = true;
 
     /**
+     * The template the table was defined with. The template property itself holds the choice of the
+     * current user while a request is processed.
+     * @var string|null definedtemplate
+     */
+    public $definedtemplate = null;
+
+    /**
+     * The view (template and view parameter) the definition marked as selected in its template switcher.
+     * @var array|null definedswitchtemplate
+     */
+    public $definedswitchtemplate = null;
+
+    /**
+     * Whether the code that builds the table declared who may access it, see the declare_access_* methods.
+     * @var bool accessdeclared
+     */
+    public $accessdeclared = false;
+
+    /**
+     * Optional additional access check: [classname, methodname] of a public static method, which
+     * receives the table and the declared arguments and returns a bool. The table is cached, so
+     * closures and object methods are not supported.
+     * @var array|null accesscallback
+     */
+    public $accesscallback = null;
+
+    /**
+     * Arguments handed to the access callback. Scalars only, they are cached with the table.
+     * @var array accesscallbackargs
+     */
+    public $accesscallbackargs = [];
+
+    /**
+     * Names of the actions (without the prefix action_) that visitors who are not logged in may
+     * execute on a table that does not require login. They only change how the table is displayed.
+     * @var array publicactions
+     */
+    public $publicactions = ['rownumberperpage', 'switchtemplates'];
+
+    /**
      * Require capability is a security feature which defaults to the standard capability.
      * @var string requirecapability
      */
-    public $requirecapability = 'local/wunderbyte_table:canaccess';
+    public $requirecapability = self::DEFAULTCAPABILITY;
 
     /**
      * @var array array of supplementary column information. Can be used like below.
@@ -739,6 +791,9 @@ class wunderbyte_table extends table_sql {
 
         $encodedtable = $this->return_encoded_table();
 
+        // The definition above is cached for everybody. From here on the choices of the current user apply.
+        $this->apply_template_of_current_user();
+
         tablesettings::apply_setting($this);
 
         if (!$this->columns) {
@@ -776,7 +831,7 @@ class wunderbyte_table extends table_sql {
             $this->headers = $headers;
         }
 
-        $this->pagesize = $pagesize;
+        $this->pagesize = $this->return_pagesize_for_current_user((int)$pagesize);
         $this->setup();
 
         // First we query without the filter.
@@ -803,6 +858,8 @@ class wunderbyte_table extends table_sql {
     public function finish_output($closeexportclassdoc = true, $encodedtable = '') {
 
         if ($this->exportclass !== null) {
+            // Normally started by build_table(). This covers callers which add their rows themselves.
+            $this->start_download_document();
             $this->exportclass->finish_table();
             if ($closeexportclassdoc) {
                 $this->exportclass->finish_document();
@@ -1043,20 +1100,71 @@ class wunderbyte_table extends table_sql {
 
     /**
      * This is to override original function, but we still format rows.
+     *
+     * For a download, all rows are formatted before the file is announced to the browser
+     * (see start_download_document()). Only then they are handed to the export class.
      * @return void
      */
     public function build_table() {
         $this->formatedrows = [];
         foreach ($this->rawdata as $key => $rawrow) {
-            $formattedrow = $this->format_row($rawrow);
-            $this->formatedrows[$key] = $formattedrow;
+            $this->formatedrows[$key] = $this->format_row($rawrow);
+        }
 
-            if ($this->is_downloading()) {
-                $this->add_data_keyed(
-                    $formattedrow,
-                    $this->get_row_class($rawrow)
-                );
-            }
+        if (!$this->is_downloading()) {
+            return;
+        }
+
+        $this->start_download_document();
+        foreach ($this->formatedrows as $key => $formattedrow) {
+            $this->add_data_keyed(
+                $formattedrow,
+                $this->get_row_class($this->rawdata[$key])
+            );
+        }
+    }
+
+    /**
+     * Get, and optionally set, the export class.
+     *
+     * The core table announces the file to the browser (Content-Disposition: attachment) as soon
+     * as the download is requested with is_downloading(), long before the rows are queried and
+     * formatted. Whatever fails after that (database error, exception in a column, PHP running
+     * out of memory) ends up as the announced file: empty, invalid or holding an error page.
+     * So we only create the export class here. The document is started by
+     * start_download_document(), once the rows are ready.
+     *
+     * @param \table_dataformat_export_format|null $exportclass (optional) if passed, set the table to use this export class.
+     * @return \table_dataformat_export_format|null the export class in use (after any set).
+     */
+    public function export_class_instance($exportclass = null) {
+        if (is_null($exportclass) && is_null($this->exportclass) && !empty($this->download)) {
+            $this->exportclass = new table_dataformat_export_format($this, $this->download);
+            return $this->exportclass;
+        }
+        return parent::export_class_instance($exportclass);
+    }
+
+    /**
+     * Starts the document of a download: sends the headers of the file to the browser and
+     * writes the header row. Does nothing for a displayed table or once the document is started.
+     *
+     * Call this as late as possible, i.e. when all rows are queried and formatted. From here on,
+     * an error can no longer be shown as an error page, because the browser saves the response.
+     *
+     * @return void
+     */
+    protected function start_download_document(): void {
+        if ($this->exportclass === null) {
+            return;
+        }
+        if (!$this->exportclass->document_started()) {
+            $this->exportclass->start_document($this->filename, $this->sheettitle);
+        }
+        // Without rows, nobody else writes the header row: the file would be empty (CSV)
+        // or invalid (spreadsheet formats).
+        if (!$this->started_output) {
+            $this->start_output();
         }
     }
 
@@ -1480,6 +1588,14 @@ class wunderbyte_table extends table_sql {
             try {
                 $this->query_db($pagesize, $useinitialsbar);
             } catch (Exception $e) {
+                // A displayed table shows the error in place of its rows. A download has no place for
+                // a message: continuing with no rows would deliver a file without rows that looks like
+                // a successful export. So we let the exception through. The file is not announced to
+                // the browser yet (see export_class_instance()), so the user gets the regular Moodle
+                // error page and the error is written to the PHP error log.
+                if ($this->is_downloading()) {
+                    throw $this->download_exception($e);
+                }
                 if ($CFG->debug > 0) {
                     $this->errormessage .= $e->getMessage();
                 } else {
@@ -1507,10 +1623,30 @@ class wunderbyte_table extends table_sql {
             }
 
             if (!$paginationset) {
-                $this->totalrecords = $DB->count_records_sql($totalcountsql, $this->sql->params);
+                try {
+                    $this->totalrecords = $DB->count_records_sql($totalcountsql, $this->sql->params);
+                } catch (Exception $e) {
+                    // The count was never caught: a displayed table keeps failing with the error page.
+                    throw $this->is_downloading() ? $this->download_exception($e) : $e;
+                }
                 $this->set_pagination_to_cache($cachekey);
             }
         }
+    }
+
+    /**
+     * Gives a read error of the query of a download a name of its own (download_query_exception),
+     * so the script of the download can tell it apart from the read errors of other queries.
+     * Every other exception is returned unchanged.
+     *
+     * @param Exception $exception thrown while the rows were queried or counted
+     * @return Exception
+     */
+    private function download_exception(Exception $exception): Exception {
+        if ($exception instanceof dml_read_exception && !($exception instanceof download_query_exception)) {
+            return new download_query_exception($exception);
+        }
+        return $exception;
     }
 
     /**
@@ -1860,18 +1996,15 @@ class wunderbyte_table extends table_sql {
         }
 
         // Get 'hide filters that cause the cache to be bypassed' option and check if it is enabled.
-        $hideallfiltershavingbypasscache = get_config('loca_wunderbyte_table', 'hideallfiltershavingbypasscache');
+        $hideallfiltershavingbypasscache = get_config('local_wunderbyte_table', 'hideallfiltershavingbypasscache');
 
         foreach ($filterobject as $categorykey => $categoryvalue) {
             if (!empty($categoryvalue)) {
-                // For the first filter in a category we append AND.
-                $filter .= " AND ( ";
-                $categorycounter = 1;
-
                 $filtersetting = $filtersettings[$categorykey] ?? [];
                 // For filters treating two columns (i.e. datepickers), this will return empty.
                 $classname = $filtersetting['wbfilterclass'] ?? "";
 
+                $class = null;
                 if (!empty($classname)) {
                     if (isset($this->filters[$categorykey])) {
                         $class = $this->filters[$categorykey];
@@ -1881,10 +2014,17 @@ class wunderbyte_table extends table_sql {
 
                     // Check if the option 'hide filters that cause the cache to be bypassed' is enabled.
                     // If yes, we don't apply the filters that their $bypasscache property is equal to true.
+                    // This has to be decided before anything is added to the query for this category.
                     if ($hideallfiltershavingbypasscache && $class->if_bypass_cache()) {
                         continue;
                     }
+                }
 
+                // For the first filter in a category we append AND.
+                $filter .= " AND ( ";
+                $categorycounter = 1;
+
+                if ($class !== null) {
                     // If no, check if this filter wants the cache to be byüpassed.
                     if ($class->if_bypass_cache()) {
                         $this->bypasscache = true;
@@ -2087,16 +2227,8 @@ class wunderbyte_table extends table_sql {
 
         global $CFG;
 
-        // If a user preference for the table template is set, we use it.
-        $chosentemplate = get_user_preferences('wbtable_chosen_template_' . $this->uniqueid);
-        if (
-            !empty($this->switchtemplates['templates'])
-            && !empty($chosentemplate)
-            && self::template_exists($chosentemplate)
-        ) {
-            $chosentemplate = get_user_preferences('wbtable_chosen_template_' . $this->uniqueid);
-            $this->tabletemplate = $chosentemplate;
-        }
+        // If the user chose one of the templates the table offers, we use it.
+        [$this->tabletemplate] = $this->return_template_for_current_user();
 
         if (!empty($this->tabletemplate)) {
             [$component, $template] = explode("/", $this->tabletemplate);
@@ -2144,7 +2276,15 @@ class wunderbyte_table extends table_sql {
 
             // We need to make sure that the correct instance with the correct capabilities are cached.
             // Therefore, we add the capability to the hash.
-            $this->tablecachehash = md5($this->idstring . $this->requirecapability ?? '' . $this->requirelogin ?? '');
+            // The access rule is part of the hash as well: tables with the same sql but another audience
+            // must never share a cache entry.
+            $this->tablecachehash = md5(
+                $this->idstring
+                . ($this->requirecapability ?? '')
+                . (int)$this->requirelogin
+                . json_encode([$this->accesscallback ?? null, $this->accesscallbackargs ?? []])
+            );
+            $this->notify_about_missing_access_declaration();
 
             // We just fetch the pagesize, no need to get all the table here.
             // But only if the table itself is still cached - otherwise (e.g. after a partial
@@ -2169,8 +2309,29 @@ class wunderbyte_table extends table_sql {
             }
         }
 
+        // The cached table is shared by all users who see a table with the same sql, but
+        // plugins add the action buttons depending on the capabilities of the current user.
+        // So we remember the buttons of this user next to the shared table, on every render.
+        // Ajax reloads fetch them again in instantiate_from_tablecache_hash.
+        cache::make('local_wunderbyte_table', 'encodedtables')->set(
+            self::actionbuttons_cachekey($this->tablecachehash),
+            $this->actionbuttons
+        );
+
         // We need to urlencode everything to make it proof.
         return $this->tablecachehash;
+    }
+
+    /**
+     * Key under which the action buttons of the current user are cached for a table.
+     *
+     * @param string $tablecachehash
+     * @return string
+     */
+    private static function actionbuttons_cachekey(string $tablecachehash): string {
+        global $USER;
+
+        return $tablecachehash . '_actionbuttons_' . (int)($USER->id ?? 0);
     }
 
     /**
@@ -2243,6 +2404,276 @@ class wunderbyte_table extends table_sql {
     }
 
     /**
+     * Declare that the table is public: it can be loaded without login.
+     *
+     * @return void
+     */
+    public function declare_public_access(): void {
+        $this->requirelogin = false;
+        $this->accesscallback = null;
+        $this->accesscallbackargs = [];
+        $this->accessdeclared = true;
+    }
+
+    /**
+     * Declare that every logged in user may load the table.
+     *
+     * @param context|null $context context the login is validated in, defaults to the context of the table
+     * @return void
+     */
+    public function declare_access_for_logged_in_users(?context $context = null): void {
+        $this->declare_access_by_capability(self::DEFAULTCAPABILITY, $context ?? $this->get_context());
+    }
+
+    /**
+     * Declare the capability a user needs to load the table and to execute its actions.
+     *
+     * @param string $capability
+     * @param context $context context the capability is checked in
+     * @return void
+     */
+    public function declare_access_by_capability(string $capability, context $context): void {
+        $this->requirelogin = true;
+        $this->requirecapability = $capability;
+        $this->context = $context;
+        $this->accesscallback = null;
+        $this->accesscallbackargs = [];
+        $this->accessdeclared = true;
+    }
+
+    /**
+     * Declare an own access check for tables whose audience does not follow from a capability
+     * (own data, team members, teachers of a single item...).
+     *
+     * The callback is a public static method: function(wunderbyte_table $table, array $args): bool.
+     * It is called for the current user on every request that loads the table from the cache.
+     * Logged in users only; the capability of the table is checked in addition.
+     *
+     * @param array $callback [classname, methodname]
+     * @param array $args scalar arguments for the callback
+     * @param context|null $context context the login is validated in, defaults to the context of the table
+     * @param string $capability capability checked in addition, defaults to the one every logged in user has
+     * @return void
+     */
+    public function declare_access_by_callback(
+        array $callback,
+        array $args = [],
+        ?context $context = null,
+        string $capability = self::DEFAULTCAPABILITY
+    ): void {
+        if (
+            count($callback) !== 2
+            || !is_string($callback[0])
+            || !is_string($callback[1])
+            || !is_callable($callback)
+        ) {
+            throw new coding_exception('The access callback has to be [classname, methodname] of a public static method.');
+        }
+        foreach ($args as $arg) {
+            if (!is_scalar($arg) && $arg !== null) {
+                throw new coding_exception('The arguments of the access callback have to be scalar values.');
+            }
+        }
+        $this->declare_access_by_capability($capability, $context ?? $this->get_context());
+        $this->accesscallback = array_values($callback);
+        $this->accesscallbackargs = $args;
+    }
+
+    /**
+     * Whether the code that builds the table stated who may access it. Tables that switch off the
+     * login requirement or set an own capability directly count as declared as well.
+     *
+     * @return bool
+     */
+    public function has_access_declaration(): bool {
+        return !empty($this->accessdeclared)
+            || !$this->requirelogin
+            || $this->requirecapability !== self::DEFAULTCAPABILITY;
+    }
+
+    /**
+     * Whether the current user may load the table and execute its actions.
+     * The login itself is validated by the caller (webservice or script).
+     *
+     * @return bool
+     */
+    public function user_has_access(): bool {
+        if (!$this->requirelogin) {
+            return true;
+        }
+        if (!has_capability($this->requirecapability, $this->get_context())) {
+            return false;
+        }
+        if (!empty($this->accesscallback)) {
+            if (!is_callable($this->accesscallback)) {
+                // The declared check is not available (any more): nobody gets access.
+                return false;
+            }
+            return (bool)call_user_func($this->accesscallback, $this, $this->accesscallbackargs ?? []);
+        }
+        return true;
+    }
+
+    /**
+     * Throw an exception if the current user may not load the table.
+     * The login itself is validated by the caller (webservice or script).
+     *
+     * @return void
+     */
+    public function require_access(): void {
+        if (!$this->user_has_access()) {
+            throw new required_capability_exception(
+                $this->get_context(),
+                $this->requirecapability,
+                'nopermissions',
+                ''
+            );
+        }
+    }
+
+    /**
+     * Tell developers about tables without an access declaration. Such tables keep working with
+     * the default (every logged in user), but the code that builds them should state the audience.
+     *
+     * @return void
+     */
+    private function notify_about_missing_access_declaration(): void {
+        if ($this->has_access_declaration()) {
+            return;
+        }
+        // Only on regular page requests: debugging output would break ajax answers and automated tests.
+        if (
+            (defined('PHPUNIT_TEST') && PHPUNIT_TEST)
+            || defined('BEHAT_SITE_RUNNING')
+            || (defined('AJAX_SCRIPT') && AJAX_SCRIPT)
+            || (defined('WS_SERVER') && WS_SERVER)
+            || (defined('CLI_SCRIPT') && CLI_SCRIPT)
+        ) {
+            return;
+        }
+        debugging(
+            "The table '{$this->uniqueid}' (" . static::class . ") has no access declaration. Call one of the "
+            . "declare_access_* methods of the table to state who may load it.",
+            DEBUG_DEVELOPER
+        );
+    }
+
+    /**
+     * Whether the table offers this template (with this view parameter) in its switcher.
+     *
+     * @param string $template
+     * @param int|null $viewparam null accepts every view parameter of the template
+     * @return bool
+     */
+    public function is_offered_template(string $template, ?int $viewparam = null): bool {
+        foreach ($this->switchtemplates['templates'] ?? [] as $offered) {
+            if (
+                ($offered['template'] ?? '') === $template
+                && ($viewparam === null || (int)($offered['viewparam'] ?? 0) === $viewparam)
+            ) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The template the current user gets: the one this user chose, if the table offers it,
+     * otherwise the template the table was defined with.
+     *
+     * @return array [template, viewparam]
+     */
+    public function return_template_for_current_user(): array {
+        if ($this->definedtemplate === null) {
+            $this->definedtemplate = $this->tabletemplate;
+        }
+
+        if (!empty($this->switchtemplates['templates'])) {
+            $chosentemplate = get_user_preferences('wbtable_chosen_template_' . $this->uniqueid);
+            $chosenviewparam = get_user_preferences('wbtable_chosen_template_viewparam_' . $this->uniqueid);
+            $chosenviewparam = is_numeric($chosenviewparam) ? (int)$chosenviewparam : null;
+            if (
+                !empty($chosentemplate)
+                && $this->is_offered_template($chosentemplate, $chosenviewparam)
+                && self::template_exists($chosentemplate)
+            ) {
+                return [$chosentemplate, $chosenviewparam ?? 0];
+            }
+        }
+
+        // No valid choice: the view the definition marked as selected in its switcher...
+        if (
+            !empty($this->definedswitchtemplate['template'])
+            && $this->is_offered_template(
+                $this->definedswitchtemplate['template'],
+                (int)$this->definedswitchtemplate['viewparam']
+            )
+        ) {
+            return [$this->definedswitchtemplate['template'], (int)$this->definedswitchtemplate['viewparam']];
+        }
+        // ... or simply the template of the definition.
+        return [$this->definedtemplate, 0];
+    }
+
+    /**
+     * Apply the template of the current user to this instance. Runs on every request after the
+     * shared definition was cached or loaded from the cache, never changes the cached definition.
+     *
+     * @return void
+     */
+    private function apply_template_of_current_user(): void {
+        if ($this->is_downloading()) {
+            return;
+        }
+        [$template, $viewparam] = $this->return_template_for_current_user();
+        $this->tabletemplate = $template;
+        $this->apply_template_layout($template, $viewparam);
+    }
+
+    /**
+     * Hook for tables that arrange their columns differently for each template (subcolumns, card
+     * areas...). It is called on every request with the template of the current user, so the
+     * arrangement never has to be stored in the shared table definition.
+     *
+     * @param string $template
+     * @param int $viewparam
+     * @return void
+     */
+    public function apply_template_layout(string $template, int $viewparam): void {
+        // Nothing to do for tables that use the same arrangement for all their templates.
+    }
+
+    /**
+     * The number of rows per page the current user gets: the number this user chose in the row
+     * count selector, otherwise the number the page asked for.
+     *
+     * @param int $pagesize number of rows the page asked for
+     * @return int
+     */
+    public function return_pagesize_for_current_user(int $pagesize): int {
+        if ($this->is_downloading() || !empty($this->infinitescroll)) {
+            return $pagesize;
+        }
+        $chosen = (int)get_user_preferences('wbtable_pagesize_' . $this->uniqueid, 0);
+        if ($chosen >= 1 && $chosen <= self::MAXPAGESIZE) {
+            return $chosen;
+        }
+        return $pagesize;
+    }
+
+    /**
+     * Whether an action is available to visitors who are not logged in.
+     * Only relevant for tables that do not require login.
+     *
+     * @param string $methodname name of the action without the prefix action_
+     * @return bool
+     */
+    public function is_public_action(string $methodname): bool {
+        // Method names are case insensitive in PHP, so the comparison has to be as well.
+        return in_array(strtolower($methodname), array_map('strtolower', $this->publicactions ?? []), true);
+    }
+
+    /**
      * Change number of rows. Uses the transmitaction pattern (actionbutton).
      * @param int $id
      * @param string $data
@@ -2251,11 +2682,16 @@ class wunderbyte_table extends table_sql {
     public function action_rownumberperpage(int $id, string $data): array {
 
         $jsonobject = json_decode($data);
-        $this->pagesize = $jsonobject->numberofrowsselect;
+        $pagesize = (int)($jsonobject->numberofrowsselect ?? 0);
+        if ($pagesize < 1 || $pagesize > self::MAXPAGESIZE) {
+            return [
+                'success' => 0,
+                'message' => get_string('invalidparameter', 'debug'),
+            ];
+        }
 
-        // Overwrite cached table object.
-        $cache = cache::make('local_wunderbyte_table', 'encodedtables');
-        $cache->set($this->tablecachehash, $this);
+        // The choice is personal. The table definition in the cache is shared and stays as it is.
+        set_user_preference('wbtable_pagesize_' . $this->uniqueid, $pagesize);
 
         return [
             'success' => 1,
@@ -2289,22 +2725,20 @@ class wunderbyte_table extends table_sql {
     public function action_switchtemplates(int $id, string $data): array {
         global $CFG, $USER;
         $jsonobject = json_decode($data);
-        [$template, $viewparam] = explode(" ", $jsonobject->selectedValue);
-        if (empty($template) || !self::template_exists($template)) {
+        [$template, $viewparam] = array_pad(explode(" ", (string)($jsonobject->selectedValue ?? '')), 2, 0);
+        $viewparam = (int)$viewparam;
+        // Only the templates this table offers in its switcher can be chosen.
+        if (empty($template) || !$this->is_offered_template($template, $viewparam) || !self::template_exists($template)) {
             return [
                 'success' => 0,
                 'message' => 'Template could not be found!',
             ];
         }
+        // The choice is personal. The table definition in the cache is shared and stays as it is.
         set_user_preference('wbtable_chosen_template_' . $this->uniqueid, $template);
-        set_user_preference('wbtable_chosen_template_viewparam_' . $this->uniqueid, (int) $viewparam);
+        set_user_preference('wbtable_chosen_template_viewparam_' . $this->uniqueid, $viewparam);
 
-        $this->tabletemplate = $template;
-
-        // When template is changed, we needd to re-cache the table.
-        $cache = cache::make('local_wunderbyte_table', 'encodedtables');
-        $cache->delete($this->tablecachehash);
-        $tablecachehash = $this->return_encoded_table(true);
+        $tablecachehash = $this->tablecachehash;
 
         // Trigger event, so we can react to it from other plugins.
         $event = template_switched::create([
@@ -2338,6 +2772,15 @@ class wunderbyte_table extends table_sql {
 
         $cache = cache::make('local_wunderbyte_table', 'encodedtables');
         $class = $cache->get($tablecachehash);
+
+        // The cached table carries the action buttons of the user who cached it first.
+        // Replace them with those the current user saw on the last render of this table.
+        if ($class instanceof self) {
+            $actionbuttons = $cache->get(self::actionbuttons_cachekey($tablecachehash));
+            if (is_array($actionbuttons)) {
+                $class->actionbuttons = $actionbuttons;
+            }
+        }
 
         return $class;
     }
@@ -2402,8 +2845,8 @@ class wunderbyte_table extends table_sql {
 
         $sql = $this->get_sql_for_cachekey($forfilter, $useinitialsbar);
 
-        // Now that we have the string, we hash it with a very fast method.
-        $cachekey = crc32($sql) . '_sqlquery';
+        // Two different queries must never share a key, so the hash has to be collision resistant.
+        $cachekey = hash('sha256', $sql) . '_sqlquery';
 
         return $cachekey;
     }
@@ -2709,6 +3152,9 @@ class wunderbyte_table extends table_sql {
         ];
         if ($selected) {
             $template['selected'] = true;
+            // Remember the view of the definition. The selected flags themselves are set for the
+            // current user when the table is rendered, so they cannot tell it later.
+            $this->definedswitchtemplate = ['template' => $template['template'], 'viewparam' => $viewparam];
             // Make sure only one template is selected.
             if (!empty($this->switchtemplates['templates'])) {
                 foreach ($this->switchtemplates['templates'] as &$existingtemplate) {

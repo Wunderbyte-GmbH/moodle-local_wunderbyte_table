@@ -69,7 +69,9 @@
 }}
 {{#norecords}}
     <div class="norecordsfound">
-        <div class="alert alert-warning" role="alert">{{#str}} norecords, local_wunderbyte_table {{/str}}</div>
+        {{! No role="alert": this template is rendered by a reload, and local_wunderbyte_table/status
+            announces "No records found." politely. }}
+        <div class="alert alert-warning">{{#str}} norecords, local_wunderbyte_table {{/str}}</div>
     </div>
 {{/norecords}}
 {{^norecords}}

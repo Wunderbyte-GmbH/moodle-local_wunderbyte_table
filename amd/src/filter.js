@@ -26,13 +26,10 @@ import {callLoadData, SELECTORS} from 'local_wunderbyte_table/init';
 import Templates from 'core/templates';
 import {debounce} from 'core/utils';
 import {get_string as getString} from 'core/str';
+import {announceNextReload} from 'local_wunderbyte_table/status';
 
 // These variables are specific to the filter.
 var checked = {};
-
-// Only a reload the user triggered via the filter is announced in the live region, the initial
-// load and reloads from elsewhere (pagination, sorting, cron reloads) stay silent.
-var announcefilterchange = {};
 
 /**
  * Initialize Checkboxes.
@@ -163,6 +160,8 @@ export function initializeResetFilterButton(selector, idstring, encodedtable) {
     resetCheckedObject(idstring);
 
     const sort = getSortSelection(idstring);
+    // The result of this reload is announced to screen readers, see local_wunderbyte_table/status.
+    announceNextReload(idstring);
     callLoadData(idstring,
       encodedtable,
       0, // Pagenumber is always set to 0.
@@ -250,8 +249,8 @@ function handleParentCheckbox(checkbox) {
  *
  */
 function triggerReload(idstring, encodedtable) {
-      // The result of this reload is announced to screen readers, see initializeFilterStatus.
-    announcefilterchange[idstring] = true;
+    // The result of this reload is announced to screen readers, see local_wunderbyte_table/status.
+    announceNextReload(idstring);
 
       // Reload the filtered elements via ajax.
     const filterobjects = getFilterObjects(idstring);
@@ -782,58 +781,6 @@ export const renderFilter = (filterjson, idstring, encodedtable) => {
     console.log(e);
   });
 };
-
-/**
- * Announce the number of records a filter change produced (WCAG 2.1 SC 4.1.3 Status Messages).
- *
- * The table is replaced completely on every reload, so a live region inside it would be a new node
- * each time and never announced. Instead the filter template holds a permanent live region and the
- * count label of the freshly rendered table is copied into it once the reload has finished.
- *
- * @param {string} selector
- * @param {string} idstring
- */
-export function initializeFilterStatus(selector, idstring) {
-
-  const container = document.querySelector(selector);
-  if (!container) {
-    return;
-  }
-
-  const table = container.querySelector('#a' + idstring);
-  if (!table || table.dataset.statusobserved) {
-    return;
-  }
-
-  const observer = new MutationObserver(debounce(() => {
-
-    if (!announcefilterchange[idstring]) {
-      return;
-    }
-    announcefilterchange[idstring] = false;
-
-    const status = container.querySelector('.wbt-filter-status');
-    const countlabel = container.querySelector('.wb-records-count-label');
-    if (!status || !countlabel) {
-      return;
-    }
-
-    // The "show all records" link inside the label is a control, not part of the message.
-    const message = Array.from(countlabel.childNodes)
-      .filter(node => !(node.nodeType === Node.ELEMENT_NODE && node.classList.contains('reset-filter-button')))
-      .map(node => node.textContent)
-      .join(' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-
-    if (message.length) {
-      status.textContent = message;
-    }
-  }, 500));
-
-  observer.observe(table, {childList: true, subtree: true});
-  table.dataset.statusobserved = true;
-}
 
 /**
  * Update Filter counter.

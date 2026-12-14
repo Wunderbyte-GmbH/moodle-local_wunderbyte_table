@@ -158,10 +158,6 @@
 
 {{#filter}}
     <div class="wunderbyteTableFilter row" tabindex="-1">
-    {{! Persistent live region: the table itself is replaced on every reload, so a status message
-        placed inside it would never be announced. This node survives the reloads and is filled
-        with the record count by filter.js whenever the user changes a filter. }}
-    <div class="wbt-filter-status wbt-sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
     {{#categories}}
     <div class="col dropdowncontainer dd wbtfilter_{{columnname}}">
     {{#toggle}}

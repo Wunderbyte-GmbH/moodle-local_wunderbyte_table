@@ -28,6 +28,20 @@ If only a single table should be protected, you can use the requirecapability ke
 
     $table->requirecapability = 'local/myplugin:canaccess';
 
+### Access declaration
+Since version 3.3.9 the code that builds a table should state who may load it. The declaration is checked on every request that loads the table from the cache (ajax reload, action buttons, download) and is part of the table cache hash, so tables with the same sql but another audience never share a cache entry:
+
+    $table->declare_public_access();                       // No login needed.
+    $table->declare_access_for_logged_in_users();          // Every logged in user (local/wunderbyte_table:canaccess).
+    $table->declare_access_by_capability('mod/myplugin:viewreport', $context);
+    $table->declare_access_by_callback([myclass::class, 'can_see_table'], ['itemid' => $itemid], $context);
+
+The callback is a public static method `function(wunderbyte_table $table, array $args): bool`, called for the current user on every request; its arguments must be scalars, because they are cached with the table. Setting `requirelogin = false` or an own `requirecapability` directly counts as a declaration too. Tables without any declaration keep working with the default (every logged in user) and show a debugging message to developers.
+
+Tables that do not require login only let visitors who are not logged in execute the actions listed in `$table->publicactions` (by default `rownumberperpage` and `switchtemplates`, which only change how the table is displayed). Add an action there only if it must be available without login.
+
+The helper `local_wunderbyte_table\local\helper\actforuser::get_foruserid($args, $default, $capabilities)` returns the id of another user from the shortcode arguments or the URL only if the current user holds one of the given capabilities (capability names checked in the system context, or capability => context pairs). Always pass them; callers without them are not checked and will stop working in a later version. The check covers both sources: the id in the URL, which comes from the visitor of the page, and the shortcode argument `foruserid`, which can be written by every user who may post text in which shortcodes are replaced. The own id never needs a capability.
+
 Methods that should be called via the actionbutton functionality (webservice execute_action) must include the action_ prefix ie "action_deleterow". While the transmitted methodname is "deleterow", the actual method which will be called via the webservice is action_deleterow. This prevents any other method to be called than a method defined for this purpose.
 
 ## Multiple custom templates
@@ -37,11 +51,15 @@ Wunderbyte Table comes with a responsive table template, but it can and should b
 
 where yourtable corresponds to yourtable.mustache in your own project.
 
+The template and the number of rows per page a user picks in the table are personal choices (user preferences), they never change the cached table definition that all users share. Only templates offered in the template switcher can be chosen. If your table arranges its columns differently for each template (subcolumns, card areas), override `apply_template_layout(string $template, int $viewparam)`: it is called on every request with the template of the current user.
+
 With Version 1.2.1 Wunderbyte Table supports multiple templates in one project. The structure has to be like this:
 - A yourfirsttable_container.mustache includes possible search, filter and sort components
 - This container also contains yourfirsttable.mustache
 - This table mustache contains yourfirsttable_row.mustache.
 Only by obeing this structure in your own project, the reloading triggered by filter, search etc. will work.
+
+Sortable column headers of the bundled list template are buttons, so sorting works with the keyboard and screen readers get `aria-sort`. If your own list template renders the header cells itself, include the partial `local_wunderbyte_table/twtable_list_headercell` inside each `th` (it needs the context variables `localized` and `sortable`) to get the same behaviour; without it, the sort arrows are drawn before the label as before. Templates that include `local_wunderbyte_table/component_filter` as a parent template can fill the blocks `wbtfilterlabel` (a visible label above a filter dropdown) and `wbtfilterbuttoncontent` (the content of the dropdown button).
 
 ## Caching
 One new feature is caching. Wunderbyte_table will automatically pass every sql call to the MODE_APPLICATION cache with the key being the hashed request.
@@ -69,6 +87,13 @@ You have to make sure to write your js in a way that your can find the necessary
 If you want to enable scrolling within your table, you can set the stickyheader property to true.
 With infinite scroll, your table will automatically reload additional rows once you scrolled to its bottom. To enable infinite scroll, you can define the number of rows that will be loaded - first on init and later with each reload - in the infinitescroll variable. Sticky Header and Infinite Scroll can be combined.
 If you don't use infinite scroll, pagination options will be displayed at the bottom of your table.
+
+The rows-per-page select offers a default list of page sizes. To offer your own list, set the page sizes on the table:
+
+    $table->showrowcountselect = true;
+    $table->rowcountselectoptions = [10, 25, 50, 100];
+
+The number of rows a user picks is a personal choice (user preference) and is limited to 1 to 1000.
 
 ## Action buttons
 You can add a number of action buttons to your table. If you combine them with "$yourtable->addcheckboxes = true", you will be able to select single lines and execute your function with it. The methods will need to be implemented in your child class of wunderbyte table and they will be called via ajax. Example:
@@ -500,6 +525,36 @@ If you want to show it at the bottom of the table, you can use this:
 If a filter is set, by default the filter applies also to the download. If you want to disable the filter for download, set:
 
     $table->applyfilterondownload = false;
+
+### When the file is sent
+
+A download script requests the download and prints the table:
+
+    $table->is_downloading($download, $filename, $sheetname);
+    $table->printtable(20, true);
+
+`is_downloading()` only prepares the export. The file is announced to the browser (headers,
+start of the document) once all rows are queried and formatted. If anything fails before that
+(a database error, an exception in one of your `col_*` methods), the user gets the regular
+Moodle error page instead of an empty or broken file, and the error is written to the PHP error log.
+A download without rows delivers a valid file with the header row.
+
+If the database cannot read (or count) the rows of the table, the error is thrown as
+`local_wunderbyte_table\local\exception\download_query_exception`, a `dml_read_exception` with a
+name of its own. The query of the table is the only one that reads all rows at once, so it is the
+only one that can fail because of the amount of data. Read errors of queries your `col_*` methods run
+for a row keep their type. A download script can catch the exception to react to tables that are too
+big, e.g. by asking the user to narrow the table down:
+
+    try {
+        $table->printtable(20, true);
+    } catch (download_query_exception $e) {
+        // Nothing has been sent yet: redirect, or show your own message.
+    }
+
+So your download script can still change the table between the two calls (e.g. define other
+columns for the download), and your `col_*` methods can throw exceptions safely.
+Do not print anything yourself in a download script.
 
 ## Allow users to add their own filters
 

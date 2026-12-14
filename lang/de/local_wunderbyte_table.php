@@ -226,6 +226,7 @@ $string['tableheadercheckbox'] = '<input type="checkbox" class="tableheadercheck
 $string['tableheadersortableitem'] = '<i class="fa fa-arrows" aria-label="Sortieren"></i>';
 $string['tableheight'] = 'Tabellen-Höhe';
 $string['tableheight_help'] = 'Die Tabellenhöhe wird in Pixel angegeben, sinnvolle Werte beginnen daher bei ca. 300. Bei 0 wird die Höhe automatisch anhand der angezeigten Tabellen berechnet.';
+$string['tableupdated'] = 'Die Liste wurde aktualisiert.';
 $string['template_switched'] = 'Tabellenansicht gewechselt';
 $string['template_switched_desc'] = 'Die NutzerIn hat die Tabellenansicht (Template) in der  Tabelle "{$a->tablename}" zu "{$a->template}" mit dem viewparam "{$a->viewparam}" gewechselt.';
 $string['templateswitcherlabel'] = 'Ansicht';
